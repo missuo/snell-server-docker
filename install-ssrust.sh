@@ -377,26 +377,32 @@ configure_firewall() {
 }
 
 # Enable TCP Fast Open (TFO) at system level
+# Persist via /etc/sysctl.d: systemd-sysctl does not read /etc/sysctl.conf, and
+# Debian 13+ no longer ships the 99-sysctl.conf symlink that pulled it in.
 enable_tfo() {
     print_info "Enabling TCP Fast Open (TFO)..."
 
     local TFO_SETTING="net.ipv4.tcp_fastopen = 3"
     local SYSCTL_CONF="/etc/sysctl.conf"
+    local SYSCTL_DROPIN="/etc/sysctl.d/99-tcp-fastopen.conf"
 
-    # Check if TFO is already configured
-    if grep -q "^net.ipv4.tcp_fastopen" "$SYSCTL_CONF" 2>/dev/null; then
-        # Update existing setting
-        sed -i 's/^net.ipv4.tcp_fastopen.*/'"$TFO_SETTING"'/' "$SYSCTL_CONF"
+    mkdir -p /etc/sysctl.d
+    echo "$TFO_SETTING" > "$SYSCTL_DROPIN"
+    print_info "Wrote TFO setting to $SYSCTL_DROPIN"
+
+    # `sysctl --system` reads /etc/sysctl.conf last, so keep any existing entry in sync
+    if grep -qE '^[[:space:]]*net\.ipv4\.tcp_fastopen[[:space:]]*=' "$SYSCTL_CONF" 2>/dev/null; then
+        sed -i -E "s|^[[:space:]]*net\.ipv4\.tcp_fastopen[[:space:]]*=.*|$TFO_SETTING|" "$SYSCTL_CONF"
         print_info "Updated existing TFO setting in $SYSCTL_CONF"
-    else
-        # Append new setting
-        echo "$TFO_SETTING" >> "$SYSCTL_CONF"
-        print_info "Added TFO setting to $SYSCTL_CONF"
     fi
 
     # Apply the setting
-    sysctl -p > /dev/null 2>&1
-    print_success "TFO enabled successfully"
+    sysctl -p "$SYSCTL_DROPIN" > /dev/null 2>&1
+    if [ "$(sysctl -n net.ipv4.tcp_fastopen 2>/dev/null)" = "3" ]; then
+        print_success "TFO enabled successfully"
+    else
+        print_warning "Could not apply net.ipv4.tcp_fastopen = 3 to the running kernel"
+    fi
 }
 
 # Create systemd service

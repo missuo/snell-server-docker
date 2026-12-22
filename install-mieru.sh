@@ -533,20 +533,30 @@ enable_bbr() {
     fi
 
     print_info "Enabling BBR congestion control (current: ${current_cc:-unknown})..."
+    # Persist via /etc/sysctl.d: systemd-sysctl does not read /etc/sysctl.conf, and
+    # Debian 13+ no longer ships the 99-sysctl.conf symlink that pulled it in.
     local SYSCTL_CONF="/etc/sysctl.conf"
+    local SYSCTL_DROPIN="/etc/sysctl.d/99-tcp-bbr.conf"
 
-    if ! grep -q "^net.core.default_qdisc" "$SYSCTL_CONF" 2>/dev/null; then
-        echo "net.core.default_qdisc = fq" >> "$SYSCTL_CONF"
+    mkdir -p /etc/sysctl.d
+    # Start clean so our own previous drop-in doesn't count as a user-set qdisc
+    rm -f "$SYSCTL_DROPIN"
+    if ! grep -qsE '^[[:space:]]*net\.core\.default_qdisc[[:space:]]*=' "$SYSCTL_CONF" /etc/sysctl.d/*.conf; then
+        echo "net.core.default_qdisc = fq" >> "$SYSCTL_DROPIN"
+    fi
+    echo "net.ipv4.tcp_congestion_control = bbr" >> "$SYSCTL_DROPIN"
+
+    # `sysctl --system` reads /etc/sysctl.conf last, so keep any existing entry in sync
+    if grep -qE '^[[:space:]]*net\.ipv4\.tcp_congestion_control[[:space:]]*=' "$SYSCTL_CONF" 2>/dev/null; then
+        sed -i -E 's|^[[:space:]]*net\.ipv4\.tcp_congestion_control[[:space:]]*=.*|net.ipv4.tcp_congestion_control = bbr|' "$SYSCTL_CONF"
     fi
 
-    if grep -q "^net.ipv4.tcp_congestion_control" "$SYSCTL_CONF" 2>/dev/null; then
-        sed -i 's/^net.ipv4.tcp_congestion_control.*/net.ipv4.tcp_congestion_control = bbr/' "$SYSCTL_CONF"
+    sysctl -p "$SYSCTL_DROPIN" > /dev/null 2>&1
+    if [ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" = "bbr" ]; then
+        print_success "BBR enabled (persisted in $SYSCTL_DROPIN)"
     else
-        echo "net.ipv4.tcp_congestion_control = bbr" >> "$SYSCTL_CONF"
+        print_warning "Could not enable BBR on the running kernel"
     fi
-
-    sysctl -p > /dev/null 2>&1
-    print_success "BBR enabled"
 }
 
 # Generate mierus:// simple sharing link for one user
